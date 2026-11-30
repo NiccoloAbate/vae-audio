@@ -31,6 +31,8 @@ per-dim sigma is worse than mu, unit sigma wrecks the hit.
 Decodes via the checkpoint directly (no export needed) or a traced decoder.pt
 (export_decoder.py) if given — the plugin will use the latter.
 """
+import os
+
 import numpy as np
 import torch
 
@@ -446,6 +448,57 @@ class DrumEngine:
         self._bank_timing()
         return hold_peak(z[None], self._peak(z), frames, pad=self.z_silence)[0]
 
+    # ---- articulations (articulation.py: learned from matched recordings) ---
+    def load_articulations(self, path):
+        """articulations .pt from eval/proto/mdlib/artic_eval.py -> names."""
+        d = torch.load(path, map_location='cpu', weights_only=False)
+        self.artic, self.artic_source = d['articulations'], d.get('ckpt')
+        return list(self.artic)
+
+    def articulate(self, z, values, kind='const+stretch', head=2):
+        """z (D or 2D, T_lat) with articulations {name: s}: the offsets (articulation.apply)
+        on mu, then one combined tail stretch on mu and sigma. Costs one decode (timing)."""
+        import articulation as art
+        values = {k: float(s) for k, s in values.items() if s}
+        if not values or self.T_lat == 1:
+            return z
+        self._bank_timing()
+        T, D = z.shape[-1], self.latent_dim
+        y = torch.from_numpy(self.decode(z)).float().unsqueeze(0)
+        peak, end = hit_timing(y, T)
+        peak, L = int(peak), max(int(end - peak), 1)
+        act = frame_activity(y, T)[0].bool()
+        base = None if kind == 'stretch' else kind.replace('+stretch', '')
+        out, r = z.clone(), 1.0
+        for k, s in values.items():
+            A = self.artic[k]
+            if base:
+                out[:D] = art.apply(out[:D], A, s, peak, L, base, act=act)
+            if kind.endswith('stretch'):
+                r *= A['ratio'] ** s
+        if abs(r - 1) > 1e-3:
+            out = stretch_tail(out[None], torch.tensor([float(peak + head)]), r, pad=self.z_silence)[0]
+        return out
+
+    def add_file(self, path, drum_type='user'):
+        """Encode an audio file (training preprocessing) into a new bank slot -> its index."""
+        if not hasattr(self, '_vae'):
+            raise ValueError('encoding needs the checkpoint, not only a traced decoder')
+        from dataset.datasets import OneShotAudioDataset
+        ds = OneShotAudioDataset(os.path.dirname(os.path.abspath(path)), sr=self.sr,
+                                 chunk_size=self.chunk_size, **self._preprocess)
+        ds.files, ds.labels = [path], [drum_type]
+        y = ds[0][2].float().view(1, 1, -1).to(self.device)
+        with torch.no_grad():
+            mu, logvar, _ = self._vae.encode(y)
+        b = self.bank
+        b['latents'] = torch.cat([b['latents'], mu.cpu()])
+        if 'sigmas' in b:
+            b['sigmas'] = torch.cat([b['sigmas'], (0.5 * logvar).exp().cpu()])
+        b['types'], b['files'] = list(b['types']) + [drum_type], list(b['files']) + [path]
+        self._cache = {}
+        return len(b['types']) - 1
+
     # ---- decode / render --------------------------------------------------
     def decode(self, z, gate_db=None):
         """z: (D, T_lat) or (B, D, T_lat) -> waveform np array (T,) or (B, T).
@@ -457,7 +510,17 @@ class DrumEngine:
         if z.shape[1] == 2 * D:                           # augmented: mu + sigma * eps
             g = torch.Generator().manual_seed(int(self.sample_seed))
             eps = torch.randn(z.shape[0], D, z.shape[2], generator=g)
-            z = z[:, :D] + z[:, D:].clamp_min(0) * eps
+            sd = z[:, D:].clamp_min(0)
+            tau = getattr(self, 'sigma_sounding', 1.0)
+            if tau != 1.0:
+                # sigma x tau where the hit sounds, full sigma in silence (which keeps the true
+                # silence sampling gives): out-of-distribution hits get a wide posterior,
+                # and the full sample then adds noise to them. Costs one extra decode.
+                with torch.no_grad():
+                    y0 = self._decode_raw((z[:, :D] + sd * eps).to(self.device)).squeeze(1).cpu()
+                act = frame_activity(y0, z.shape[2])
+                sd = sd * (1 + (tau - 1) * act[:, None, :])
+            z = z[:, :D] + sd * eps
         with torch.no_grad():
             y = self._decode_raw(z.to(self.device)).squeeze(1).cpu()       # (B, T)
             if gate_db is not None:

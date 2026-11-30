@@ -44,6 +44,10 @@ from drum_engine import DrumEngine
 # morph-mode dropdown label -> DrumEngine.morph mode
 MODES = {'Blend': 'blend', 'Blend (slerp)': 'slerp', 'Shape-aligned': 'aligned',
          'Tail only': 'tail', 'Crossover in time': 'crossover'}
+# articulation dropdown label -> articulation.py kind
+ARTIC_KINDS = {'Offset + decay stretch': 'const+stretch', 'Offset only': 'const',
+               'Decay stretch only': 'stretch', 'Time-varying offset + stretch': 'delta+stretch',
+               'Time-varying offset': 'delta', 'Time-varying scale + offset + stretch': 'affine+stretch'}
 
 
 def _logspec(w, n_fft=1024, hop=256):
@@ -70,18 +74,26 @@ def build_app(engine):
     dir_keys = knob_keys + explore_keys
     dirs = {**(getattr(engine, 'knobs', {}) or {}), **(getattr(engine, 'explore', {}) or {})}
 
+    art_keys = list(getattr(engine, 'artic', {}) or {})
+
     def render(a_idx, b_idx, morph, mode, width, sigma, seed, sampled, gated, decay, punch,
-               *knob_vals):
+               sig_snd, art_kind, *rest):
+        art_vals, knob_vals = rest[:len(art_keys)], rest[len(art_keys):]
         if engine.has_sigma:
             engine.set_sample(sampled, seed)
+        engine.sigma_sounding = float(sig_snd)
         z = engine.morph(int(a_idx), int(b_idx), float(morph), MODES[mode], float(width))
         offset = engine.variation(sigma, seed) if sigma > 0 else None
         z = engine.steer(z, dict(zip(dir_keys, knob_vals)), offset)
+        if art_keys:
+            z = engine.articulate(z, dict(zip(art_keys, art_vals)), ARTIC_KINDS[art_kind])
         z = engine.punch(z, float(punch))                   # last: time operations on the result
         z = engine.stretch(z, 2.0 ** float(decay))
         w = engine.render(z, gate_db=engine.gate_db_default if gated else None).astype(np.float32)
         turned = '  ' + ' '.join(f'{dirs[k]["analogue"]}{v:+.1f}'
                                  for k, v in zip(dir_keys, knob_vals) if v) if dir_keys else ''
+        turned += ''.join(f'  {k.split(" (")[0]} {v:+.2f}' for k, v in zip(art_keys, art_vals) if v)
+        turned += f'  sigma x{sig_snd:.2f} sounding' if sig_snd != 1 and engine.sample else ''
         turned += f'  decay x{2.0 ** float(decay):.2f}' if decay else ''
         turned += f'  punch {punch:+.2f}' if punch else ''
 
@@ -136,6 +148,12 @@ def build_app(engine):
                                        ' (bank has no sigmas: rebuild it to enable)'))
             gated = gr.Checkbox(value=engine.gate_db is not None,
                                 label=f'Noise gate ({engine.gate_db_default:g} dB below the peak)')
+            sig_snd = gr.Slider(0, 1, value=getattr(engine, 'sigma_sounding', 1.0), step=0.05,
+                                interactive=engine.has_sigma,
+                                label='Sampled decode: sigma scale where the hit sounds',
+                                info='1 = as in training; lower = less sampling noise on hits the '
+                                     'encoder is unsure about (e.g. acoustic recordings); silence '
+                                     'always keeps the full sigma')
         with gr.Row():
             decay = gr.Slider(-2, 2, value=0.0, step=0.1, interactive=not one_vec,
                               label='Decay (stretch): tail length x 2^s' + (' (n/a: one-vector latent)' if one_vec else ''),
@@ -145,6 +163,22 @@ def build_app(engine):
                               label='Punch: hold the peak (frames)' + (' (n/a: one-vector latent)' if one_vec else ''),
                               info='the loudest frame is held this many frames longer '
                                    '(11.6 ms each); < 0 shortens it')
+        art_sliders = []
+        art_kind = gr.Dropdown(list(ARTIC_KINDS), value=list(ARTIC_KINDS)[0], visible=bool(art_keys),
+                               label='Articulation transform')
+        if art_keys:
+            with gr.Accordion('Articulations: learned from matched recordings of one drum', open=True):
+                gr.Markdown('Each slider adds how the source drum changed between two playing '
+                            'conditions with everything else equal (1 = the recorded change, '
+                            '< 0 = the other way). Offset + decay stretch transferred best to other '
+                            'drums; the time-varying kinds fit the source drum better but carry '
+                            'its time course along.')
+                with gr.Row():
+                    for k in art_keys:
+                        A = engine.artic[k]
+                        art_sliders.append(gr.Slider(
+                            -1, 2, value=0.0, step=0.05, label=k,
+                            info=f'tail x{A["ratio"]:.2f} per unit (with stretch), {A["n"]} pairs'))
         knob_sliders = []
         if knob_keys:
             gr.Markdown('**Knobs** — latent directions from the control sweeps '
@@ -184,13 +218,30 @@ def build_app(engine):
                                     info=engine.explore[k]['info']))
                 reset = gr.Button('Reset explore sliders', size='sm', variant='secondary')
 
-        inputs = [a, b, morph, mode, width, sigma, seed, sampled, gated, decay, punch] \
-            + knob_sliders + explore_sliders
+        with gr.Accordion('Add your own hit', open=False), gr.Row():
+            upload = gr.File(file_types=['audio'], label='Audio file -> new bank slot (into Slot A)')
+            up_type = gr.Textbox(value='user', label='Type label')
+
+        inputs = [a, b, morph, mode, width, sigma, seed, sampled, gated, decay, punch, sig_snd, art_kind] \
+            + art_sliders + knob_sliders + explore_sliders
         gen.click(render, inputs, [audio, plot])
         # live re-render when the sliders settle
-        for sl in [morph, width, sigma, decay, punch] + knob_sliders + explore_sliders:
+        for sl in [morph, width, sigma, decay, punch, sig_snd] + art_sliders + knob_sliders + explore_sliders:
             sl.release(render, inputs, [audio, plot])
         mode.change(render, inputs, [audio, plot])
+        art_kind.change(render, inputs, [audio, plot])
+
+        def _add(path, ty):
+            if not path:
+                return gr.update(), gr.update()
+            try:
+                i = engine.add_file(path, ty.strip() or 'user')
+            except Exception as e:
+                raise gr.Error(f'Could not encode {path}: {e}')
+            types.append(engine.bank['types'][i]); files.append(path.split('/')[-1])
+            choices.append((f'{i:02d} · {types[i]} · {files[i][:38]}', i))
+            return gr.update(choices=choices, value=i), gr.update(choices=choices)
+        upload.upload(_add, [upload, up_type], [a, b]).then(render, inputs, [audio, plot])
         sampled.change(render, inputs, [audio, plot])
         gated.change(render, inputs, [audio, plot])
         if explore_sliders:
@@ -244,6 +295,10 @@ def main():
     ap.add_argument('--decode', choices=['sample', 'mu'], default='sample',
                     help='start with sampled decoding (mu + sigma * eps, needs a bank with sigmas) '
                          'or mu; the app has a checkbox to switch')
+    ap.add_argument('--articulations', default=None,
+                    help='articulations .pt (eval/proto/mdlib/artic_eval.py): adds articulation sliders')
+    ap.add_argument('--sigma_sounding', type=float, default=1.0,
+                    help='start value of the sigma scale on sounding frames (sampled decode)')
     ap.add_argument('--share', action='store_true')
     ap.add_argument('--port', type=int, default=7860)
     args = ap.parse_args()
@@ -264,6 +319,12 @@ def main():
         if engine.knob_source and engine.knob_source != args.resume:
             print(f'WARNING: directions were fit on {engine.knob_source}, not {args.resume}')
         print(f'Knobs: {keys or "none passed the usability bar"}')
+    engine.sigma_sounding = args.sigma_sounding
+    if args.articulations:
+        names = engine.load_articulations(args.articulations)
+        if engine.artic_source and engine.artic_source != args.resume:
+            print(f'WARNING: articulations were fit on {engine.artic_source}, not {args.resume}')
+        print(f'Articulations: {names}')
     if args.explore_pcs or args.explore_dims:
         print(f'Explore: {engine.fit_explore(args.explore_pcs, args.explore_dims)}')
     build_app(engine).launch(server_port=args.port, share=args.share)
