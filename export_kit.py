@@ -20,8 +20,14 @@ Randomness comes from tables made with the app's seeds (torch.manual_seed(s)), s
 plugin seed s sounds like the app's seed s. Two differences from the app: the
 sounding-frames mask comes from one decode of the morphed latent for all
 controls together (as in the app), and nothing is trimmed or normalised (the
-plugin does that). Rendering costs 1-4 decodes per row (mask, peak for punch,
-peak for decay, final).
+plugin does that). Each row costs one decode, plus one analysis decode per
+distinct morph amount (the sounding-frames mask and the peak frame), cached across
+calls until the source hits, mode or width change. Two approximations relative to
+the app: punch and decay use the peak frame of the morphed latent before the
+control / variation offset (re-measured after punch the same way, once per morph and
+punch amount).
+
+    python export_kit.py --upgrade kits/v3_B1 [kits/...]   # rebuild kit.pt from itself
 
     python export_kit.py -r runs/.../checkpoint-epoch455.pth -b bank/v3_B1_ep455.pt \\
         --directions sweeps/v3_B1_ep455/directions.pt -o kits/v3_B1
@@ -30,7 +36,7 @@ import argparse
 import json
 import os
 
-from typing import Tuple
+from typing import List, Tuple
 
 import torch
 import torch.nn as nn
@@ -71,6 +77,11 @@ def frame_activity(y: torch.Tensor, T: int, thresh_db: float = -50.0, dilate: in
     return F.max_pool1d(m.unsqueeze(1), 2 * dilate + 1, 1, dilate).squeeze(1)
 
 
+def activity_from_rms(rms: torch.Tensor, thresh_db: float = -50.0, dilate: int = 2) -> torch.Tensor:
+    m = (rms > rms.max(1, keepdim=True).values * 10 ** (thresh_db / 20)).float()
+    return F.max_pool1d(m.unsqueeze(1), 2 * dilate + 1, 1, dilate).squeeze(1)
+
+
 def align_src(peak: torch.Tensor, end: torch.Tensor, p: torch.Tensor, L: torch.Tensor, T: int) -> torch.Tensor:
     t = _frames(1, T, peak.device)
     pk, pp = peak.view(1, 1), p.view(1, 1)
@@ -105,6 +116,12 @@ class EncoderOnly(nn.Module):
 
 
 class KitRenderer(nn.Module):
+    c_keys: List[float]
+    c_mask: List[torch.Tensor]
+    c_peak: List[torch.Tensor]
+    c2_keys: List[Tuple[float, float]]
+    c2_peak: List[torch.Tensor]
+
     def __init__(self, encoder, decoder, latents, sigmas, timing_peak, timing_end, z_silence,
                  directions, var_std, var_vt, var_normals, eps, sr: int):
         super().__init__()
@@ -123,6 +140,81 @@ class KitRenderer(nn.Module):
         self.sr = sr
         self.D = latents.shape[1]
         self.T = latents.shape[2]
+        # analysis cache (mask, peak per morph amount) for the current source hits
+        self.c_za = torch.zeros(0)
+        self.c_zb = torch.zeros(0)
+        self.c_mode = -1
+        self.c_width = -1.0
+        self.c_keys = []
+        self.c_mask = []
+        self.c_peak = []
+        self.c2_keys = []
+        self.c2_peak = []
+
+    def analyse(self, za: torch.Tensor, zb: torch.Tensor, z: torch.Tensor, morph: torch.Tensor,
+                mode: int, width: float, seed: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Sounding-frames mask (L, T) and peak frame (L,) of each row's morphed latent z
+        (before offsets), decoding once per morph amount not yet in the cache."""
+        same = self.c_mode == mode and self.c_width == width and len(self.c_keys) < 256 \
+            and self.c_za.shape == za.shape and self.c_zb.shape == zb.shape and self.c_za.device == za.device
+        if same:
+            same = bool(torch.equal(self.c_za, za)) and bool(torch.equal(self.c_zb, zb))
+        if not same:
+            self.c_za, self.c_zb = za.clone(), zb.clone()
+            self.c_mode, self.c_width = mode, width
+            self.c_keys = torch.jit.annotate(List[float], [])
+            self.c_mask = torch.jit.annotate(List[torch.Tensor], [])
+            self.c_peak = torch.jit.annotate(List[torch.Tensor], [])
+            self.c2_keys = torch.jit.annotate(List[Tuple[float, float]], [])
+            self.c2_peak = torch.jit.annotate(List[torch.Tensor], [])
+        idx: List[int] = []
+        new_rows: List[int] = []
+        n0 = len(self.c_keys)
+        for i in range(int(morph.shape[0])):
+            m = float(morph[i])
+            j = -1
+            for k in range(len(self.c_keys)):
+                if self.c_keys[k] == m:
+                    j = k
+                    break
+            if j < 0:
+                self.c_keys.append(m)
+                new_rows.append(i)
+                j = len(self.c_keys) - 1
+            idx.append(j)
+        if len(new_rows) > 0:
+            rows = torch.tensor(new_rows, dtype=torch.long, device=z.device)
+            rms = frame_rms(self.decode(z[rows], seed), self.T)
+            mask, peak = activity_from_rms(rms), rms.argmax(1).float()
+            for k in range(len(new_rows)):
+                self.c_mask.append(mask[k])
+                self.c_peak.append(peak[k])
+        assert len(self.c_mask) == len(self.c_keys) and n0 <= len(self.c_keys)
+        return torch.stack([self.c_mask[j] for j in idx]), torch.stack([self.c_peak[j] for j in idx])
+
+    def repeak(self, zp: torch.Tensor, morph: torch.Tensor, punch: torch.Tensor, seed: int) -> torch.Tensor:
+        """Peak frame (L,) of the punched latents zp (before offsets), once per (morph, punch)
+        not yet cached; call after analyse() for the same source hits."""
+        idx: List[int] = []
+        new_rows: List[int] = []
+        for i in range(int(morph.shape[0])):
+            key = (float(morph[i]), float(punch[i]))
+            j = -1
+            for k in range(len(self.c2_keys)):
+                if self.c2_keys[k] == key:
+                    j = k
+                    break
+            if j < 0:
+                self.c2_keys.append(key)
+                new_rows.append(i)
+                j = len(self.c2_keys) - 1
+            idx.append(j)
+        if len(new_rows) > 0:
+            rows = torch.tensor(new_rows, dtype=torch.long, device=zp.device)
+            peak = frame_rms(self.decode(zp[rows], seed), self.T).argmax(1).float()
+            for k in range(len(new_rows)):
+                self.c2_peak.append(peak[k])
+        return torch.stack([self.c2_peak[j] for j in idx])
 
     def decode(self, z: torch.Tensor, seed: int) -> torch.Tensor:
         """Augmented (B, 2D, T) -> (B, samples), mu + sigma * eps[seed]."""
@@ -215,13 +307,17 @@ class KitRenderer(nn.Module):
         seeds = var_seed.to(dev).long()
         off = off + var_amount.to(dev).unsqueeze(1) * \
             ((self.var_normals[seeds] * self.var_std.unsqueeze(0)) @ self.var_vt)
-        if bool((off != 0).any()):
-            mask = frame_activity(self.decode(z, decode_seed), T)                  # (L, T)
-            z = torch.cat([z[:, :D] + off.unsqueeze(2) * mask.unsqueeze(1), z[:, D:]], 1)
-        # punch, then decay stretch, around each row's peak frame
         pu, de = punch.to(dev), decay.to(dev)
-        if bool((pu != 0).any()) or bool((de != 0).any()):
-            pk = frame_rms(self.decode(z, decode_seed), T).argmax(1).float()     # (L,)
+        need_off = bool((off != 0).any())
+        need_time = bool((pu != 0).any()) or bool((de != 0).any())
+        pk = torch.zeros(L, device=dev)
+        z0 = z
+        if need_off or need_time:
+            mask, pk = self.analyse(za, zb, z, morph, mode, width, decode_seed)   # (L, T), (L,)
+            if need_off:
+                z = torch.cat([z[:, :D] + off.unsqueeze(2) * mask.unsqueeze(1), z[:, D:]], 1)
+        # punch, then decay stretch, around each row's peak frame
+        if need_time:
             t = _frames(L, T, dev)
             k = pu.clamp_min(-0.9).unsqueeze(1)
             p = pk.unsqueeze(1)
@@ -229,7 +325,7 @@ class KitRenderer(nn.Module):
             src = torch.where((pu != 0).unsqueeze(1), src, t)
             z = warp(z, src, self.z_silence)
             if bool((pu != 0).any()) and bool((de != 0).any()):       # the app re-finds the peak
-                p = frame_rms(self.decode(z, decode_seed), T).argmax(1).float().unsqueeze(1)
+                p = self.repeak(warp(z0, src, self.z_silence), morph, pu, decode_seed).unsqueeze(1)
             r = torch.pow(2.0, de).unsqueeze(1)
             c = p + 2
             src = torch.where(t > c, c + (t - c) / r, t)
@@ -331,17 +427,48 @@ def check_encode(e, kit):
     print(f'encode vs bank (mu, sigma): max |d| {worst:.2e}')
 
 
+def rebuild(old):
+    """A new KitRenderer (current code) from an exported kit's own modules and buffers."""
+    assert hasattr(old, 'encoder'), 'kit has no encoder: re-export it from the checkpoint'
+    return torch.jit.script(KitRenderer(
+        old.encoder, old.decoder, old.mu, old.sigma, old.peak, old.end, old.z_silence, old.directions,
+        old.var_std, old.var_vt, old.var_normals, old.eps, int(old.sr)).eval())
+
+
+def upgrade(kit_dir, check=True):
+    """Rebuild kit_dir/kit.pt with the current renderer; kit.json is unchanged."""
+    path = os.path.join(kit_dir, 'kit.pt')
+    kit = rebuild(torch.jit.load(path, map_location='cpu'))
+    kit.save(path)
+    print(f'Upgraded {path}')
+    if check:
+        meta = json.load(open(os.path.join(kit_dir, 'kit.json')))
+        e = DrumEngine(checkpoint=meta['checkpoint'], bank=meta['bank'], device='cpu')
+        keys = [c['key'] for c in meta['controls']]
+        loaded = torch.jit.load(path)
+        e.knobs = {k: {'vector': loaded.directions[i].clone()} for i, k in enumerate(keys)}
+        check_parity(e, loaded, keys, kit_dir)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('-r', '--resume', required=True)
-    p.add_argument('-b', '--bank', required=True, help='bank with sigmas (build_latent_bank.py)')
+    p.add_argument('-r', '--resume')
+    p.add_argument('-b', '--bank', help='bank with sigmas (build_latent_bank.py)')
     p.add_argument('--directions', default=None, help='directions.pt from control_sweeps.py')
     p.add_argument('--knobs', nargs='+', default=None, help='direction keys (default: the app\'s pick)')
     p.add_argument('--explore_pcs', type=int, default=4, help='bank PCs added as unnamed controls')
     p.add_argument('--n_seeds', type=int, default=64)
-    p.add_argument('-o', '--out_dir', required=True)
+    p.add_argument('-o', '--out_dir')
     p.add_argument('--no_check', action='store_true')
+    p.add_argument('--upgrade', nargs='+', metavar='KIT_DIR',
+                   help='rebuild these kits\' kit.pt with the current renderer (no checkpoint needed)')
     args = p.parse_args()
+    if args.upgrade:
+        for d in args.upgrade:
+            upgrade(d, not args.no_check)
+        return
+    if not (args.resume and args.bank and args.out_dir):
+        p.error('-r, -b and -o are required unless --upgrade')
 
     e, kit, keys, names = build(args)
     os.makedirs(args.out_dir, exist_ok=True)
