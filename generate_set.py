@@ -97,11 +97,13 @@ def main(args):
                 ds = make_dataset(args.data_dir, srcs, sr, chunk, **pre)
                 x = torch.stack([ds[k][2] for k in range(len(srcs))]).to(device)
                 with torch.no_grad():
-                    mu = model.encode(x)[0]
+                    mu, logvar = model.encode(x)[:2]
+                    sd = (0.5 * logvar).exp()
                     if args.mode == 'interp':
                         a = rng.uniform(0.25, 0.75)
                         if args.interp_mode == 'blend':
                             z = (1 - a) * mu[0:1] + a * mu[1:2]
+                            zsd = (1 - a) * sd[0:1] + a * sd[1:2]
                         else:
                             pk, en = hit_timing(model.decode(mu).squeeze(1).cpu(), mu.shape[-1])
                             m = mu.cpu()
@@ -119,14 +121,18 @@ def main(args):
                         y0 = model.decode(mu).squeeze(1).cpu()
                         m = frame_activity(y0, mu.shape[-1]).to(device)
                         z = mu + args.sigma * torch.randn_like(mu) * m[:, None, :]
+                        zsd = sd
                         info = f'{srcs[0]} | sigma={args.sigma}'
+                    if args.sample_z is not None:  # decode mu + each hit's own sigma * eps
+                        g = torch.Generator().manual_seed(args.sample_z * 100003 + len(rows))
+                        z = z + zsd * torch.randn(z.shape, generator=g).to(device)
                     sync(device); t0 = time.perf_counter()
                     y = model.decode(z).squeeze().cpu().numpy()
                     sync(device); lat.append(time.perf_counter() - t0)
                 name = f'{t}_{i:03d}.wav'
                 sf.write(os.path.join(args.out_dir, name), y, sr, subtype='FLOAT')
                 rows.append({'file': name, 'type': t, 'sources': info})
-        timing = {'checkpoint': args.resume, 'epoch': epoch, 'device': args.device,
+        timing = {'sample_z': args.sample_z, 'checkpoint': args.resume, 'epoch': epoch, 'device': args.device,
                   'mode': args.mode, 'interp_mode': args.interp_mode, 'nearest': args.nearest,
                   'n': len(rows), 'sample_rate': sr,
                   'chunk_s': chunk / sr, 'decode_sec_per_hit_median': float(np.median(lat[3:]))}
@@ -154,7 +160,12 @@ if __name__ == '__main__':
     p.add_argument('--nearest', action='store_true', help='re-timing reads whole frames only')
     p.add_argument('-d', '--device', default='cpu')
     p.add_argument('--seed', type=int, default=0)
+    p.add_argument('--sample_z', type=int, metavar='SEED',
+                   help='decode sampled latents (z + own sigma * eps); interp blend and perturb only')
     args = p.parse_args()
     if args.mode != 'real' and not args.resume:
         p.error('--resume is required for the VAE modes')
+    if args.sample_z is not None and (args.mode == 'stretch' or
+                                      (args.mode == 'interp' and args.interp_mode != 'blend')):
+        p.error('--sample_z supports interp (blend) and perturb only')
     main(args)
