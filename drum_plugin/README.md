@@ -4,8 +4,9 @@ A JUCE instrument (VST3 / AU / Standalone) that plays drum hits rendered by the
 drum VAE. It is a **neural sampler**: each pad's hit is rendered in the background
 from a latent recipe (the same chain as `app_drums.py`) into velocity layers and
 variations, then played back like samples. Triggering is instant and costs no
-inference. Changing a control re-renders that pad in about 0.1–0.5 s, and the old sound
-keeps playing until the new one is ready.
+inference. Changing a control re-renders that pad (about 8 ms per hit on a laptop GPU, so at
+most about 1 s for 16 velocity layers × 4 variations with stereo width), and the old
+sound keeps playing until the new one is ready.
 
 ## Build
 

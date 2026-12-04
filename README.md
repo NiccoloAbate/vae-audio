@@ -1,82 +1,63 @@
-# Exploring VAEs for Audio Synthesis and Timbre Transfer
+# Latent Drum Machine
 
-EE 269 — Signal Processing and Quantization for Machine Learning
-Stanford University — Niccolo Abate, March 2026
+A drum instrument built on a RAVE-style waveform VAE-GAN trained on drum one-shots at 44.1 kHz.
+Each pad of the plugin holds a hit encoded into the model's latent space, which can be
+interpolated with another hit, moved along learned controls (Tone, Noise), stretched in time
+(Decay), varied, and widened to stereo.
 
-This project explores Variational Autoencoders (VAEs) as a framework for audio synthesis and timbre transfer, progressing from a spectrogram-domain baseline (SpecVAE) to a raw-waveform model (RawAudioVAE) trained on increasingly large datasets, with an optional adversarial extension.
+Niccolo Abate, CS230 (Deep Learning), Stanford University, 2026.
+Report: *A Latent Drum Machine: Controllable One-Shot Drum Synthesis with a Waveform VAE-GAN*.
 
----
+![The Latent Drum Machine plugin](docs/plugin.png)
 
-## Models
+## Demos
 
-**SpecVAE** — spectrogram-domain baseline adapted from [yjlolo/vae-audio](https://github.com/yjlolo/vae-audio). Operates on log-mel spectrograms, reconstructs via Griffin-Lim.
+The videos, with sound, are on the [project page](https://ccrma.stanford.edu/~nlabate/neural-drums/).
 
-**RawAudioVAE** — raw waveform VAE with strided dilated-residual Conv1d encoder/decoder (inspired by RAVE). Learns a temporal latent representation at ~86 Hz from 22 kHz audio. Trained with multi-resolution STFT loss, β warmup, and free bits.
+| Velocity reshapes the hit | Morphing between kicks | Generative stereo width |
+|---|---|---|
+| [![Velocity demo](docs/velocity.jpg)](https://ccrma.stanford.edu/~nlabate/neural-drums/) | [![Kick morphing demo](docs/kick-morph.jpg)](https://ccrma.stanford.edu/~nlabate/neural-drums/) | [![Stereo width demo](docs/stereo-width.jpg)](https://ccrma.stanford.edu/~nlabate/neural-drums/) |
+| Velocity moves a hit along a latent direction, not only its gain. | Latent interpolation between two kicks, against a crossfade. | Decoding with different sampling seeds gives a decorrelated stereo image. |
 
-**RawAudioVAE + Adversarial** — extends RawAudioVAE with a multi-scale spectrogram discriminator and feature-matching loss for improved perceptual quality.
+## Results
 
----
+On 885 held-out test hits, the final model's reconstructions reach FAD 0.035 (0.072 for our
+earlier 22 kHz prototype), and its generated hits 0.099 against 0.295 for Stable Audio 3. A
+complex-STFT discriminator added to the waveform discriminator gives the largest gains, on
+cymbals and hats. The decoder runs at 0.03x real time on a laptop CPU.
 
-## Demo
+## What is here
 
-Out-of-distribution sounds (percussion and other tonal instruments) encoded into the Medley-Solos-DB VAE latent space and interpolated between using slerp.
+| Path | |
+|---|---|
+| `model/` | `RawAudioVAE` (convolutional encoder and decoder with an amplitude-envelope output), discriminators (multi-scale waveform, complex STFT, hybrid), losses |
+| `train.py`, `config_raw_drums_*.json` | Training. The final model is `config_raw_drums_v3_stftd_B1.json`, fine-tuned from `config_raw_drums_v3_B1.json` before its adversarial stage. |
+| `eval_pipeline.py`, `generate_set.py` | Evaluation (FAD on CLAP embeddings, multi-resolution STFT, attack accuracy) and generated sets |
+| `control_sweeps.py` | Fitting and testing latent control directions |
+| `drum_engine.py`, `app_drums.py` | Latent operations (interpolation, controls, decay, variation) and a Gradio prototype |
+| `build_latent_bank.py`, `export_kit.py` | Building a bank of encoded hits and exporting a kit for the plugin |
+| `drum_plugin/` | The JUCE plugin (VST3 / AU / standalone); see [its README](drum_plugin/README.md) |
 
-[![Demo](https://img.youtube.com/vi/pBTpLXmS16Y/0.jpg)](https://www.youtube.com/watch?v=pBTpLXmS16Y)
-
----
-
-## Installation
+## Quick start
 
 ```bash
 pip install -r requirements.txt
+python train.py -c config_raw_drums_v3_B1.json        # set data_loader.args.data_dir first
+python build_latent_bank.py -h                          # then a bank and a kit for the plugin
+python export_kit.py -r <checkpoint.pth> -b bank/<bank>.pt --directions sweeps/<run>/directions.pt -o kits/<name>
 ```
 
----
+The plugin build is described in [drum_plugin/README.md](drum_plugin/README.md).
 
-## Training
+## Data and models
 
-```bash
-python train.py -c config_raw.json            # RawAudioVAE
-python train.py -c config_raw_adv.json        # RawAudioVAE + adversarial
-python train.py -c config_raw_medley.json     # RawAudioVAE on Medley-Solos-DB
-```
+The models were trained on licensed commercial sample packs and libraries that cannot be
+redistributed, so neither the data nor the trained models and kits are included. The
+train / validation / test split is a hash of each file's path (`make_splits.py`), so it does
+not change when packs are added.
 
-Checkpoints and logs are saved to `saved/`. Training can be monitored with TensorBoard:
+## History
 
-```bash
-tensorboard --logdir saved/log
-```
-
----
-
-## Evaluation
-
-```bash
-python evaluate_raw.py -r <checkpoint>.pth -o eval/my_run
-```
-
-Produces spectrograms, waveform comparisons, KL-per-dimension plot, PCA latent scatter, interpolation grids, and audio files.
-
----
-
-## Interactive Demo
-
-Upload 2–3 audio files and morph between them in the learned latent space using slerp interpolation.
-
-```bash
-python demo_raw.py -r <checkpoint>.pth
-```
-
-Two interpolation modes are available: **per-chunk slerp** (morphs full latent sequence) and **mean + offset** (morphs timbral identity while preserving temporal structure).
-
----
-
-## Datasets
-
-- **Small dataset** — 29 recordings, 2 classes (included in repo via [yjlolo/vae-audio](https://github.com/yjlolo/vae-audio))
-- **[ESC-50](https://github.com/karolpiczak/ESC-50)** — 2,000 environmental sound clips, 50 classes
-- **[Medley-Solos-DB](https://doi.org/10.5281/zenodo.3464194)** — 21,571 clips of 8 tonal instruments
-
-*Larger datasets not included - must be downloaded separately and then pre-processed with the included scripts.
-
-Place audio files under `dataset/` and point the config `data_dir` field accordingly.
+This repository started as a fork of [yjlolo/vae-audio](https://github.com/yjlolo/vae-audio)
+(a spectrogram VAE) and was first used for an earlier audio-VAE project. Configs and scripts
+for other datasets (Medley-Solos-DB, ESC-50, cello) remain from that work.
