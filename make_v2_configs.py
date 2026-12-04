@@ -104,7 +104,7 @@ def main(args):
                 c['arch']['args'].update(a.get('args', {}))
             c['data_loader']['args'].update(over.get('data_loader', {}))
             c['data_loader']['args'].update(data_over)
-            path = f'config_raw_drums_{args.tag}_{arm}{seed}.json'
+            path = f'configs/config_raw_drums_{args.tag}_{arm}{seed}.json'
             json.dump(c, open(path, 'w'), indent=4)
             print('wrote', path)
 
@@ -112,7 +112,7 @@ def main(args):
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description='v2 configs with b005\'s schedule in steps')
     p.add_argument('--data_dir', required=True)
-    p.add_argument('--base', default='config_raw_drums_44k_b005.json')
+    p.add_argument('--base', default='configs/config_raw_drums_44k_b005.json')
     p.add_argument('--seeds', type=int, nargs='+', default=[1, 2])
     p.add_argument('--tag', default='v2', help='run names Drums_<tag>_<arm><seed>')
     p.add_argument('--amp_out', action='store_true', help='RAVE-style amplitude output (v3)')

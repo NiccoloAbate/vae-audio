@@ -133,3 +133,8 @@ __MACOSX/
 # exported plugin kits (export_kit.py)
 kits/
 forks/
+
+# EE 269 project files (kept locally, not in the repo)
+paper/
+poster/
+proposal.md

@@ -51,7 +51,7 @@ fi
 # --- 4. Patch config with Sherlock paths ---
 "$VENV_PATH/bin/python" - <<PYEOF
 import json
-with open("config_raw_cello_pqmf_48k.json") as f:
+with open("configs/config_raw_cello_pqmf_48k.json") as f:
     cfg = json.load(f)
 cfg["data_loader"]["args"]["npy_path"] = "$NPY_PATH"
 cfg["trainer"]["save_dir"] = "$OUT_DIR"

@@ -10,10 +10,10 @@
 
 # Train one drum one-shot run. The config is the only argument:
 #
-#   sbatch -J drums_22k      train_vae_drums.sh config_raw_drums_22k.json
-#   sbatch -J drums_44k      train_vae_drums.sh config_raw_drums_44k.json
-#   sbatch -J drums_44k_pqmf train_vae_drums.sh config_raw_drums_44k_pqmf.json
-#   sbatch -J drums_9th_44k  train_vae_drums.sh config_raw_drums_9th_44k.json
+#   sbatch -J drums_22k      train_vae_drums.sh configs/config_raw_drums_22k.json
+#   sbatch -J drums_44k      train_vae_drums.sh configs/config_raw_drums_44k.json
+#   sbatch -J drums_44k_pqmf train_vae_drums.sh configs/config_raw_drums_44k_pqmf.json
+#   sbatch -J drums_9th_44k  train_vae_drums.sh configs/config_raw_drums_9th_44k.json
 #
 # Resubmitting the same command continues the run from its latest checkpoint
 # (model, optimizer, discriminator and LR schedule). To queue a continuation
@@ -22,7 +22,7 @@
 # Fork: an optional 2nd argument, a checkpoint under $SCRATCH/runs/vae_drums/models
 # (glob ok), starts a new run from another run's weights, optimizer, discriminator and
 # schedule, e.g. an adversarial-stage arm from a pre-adversarial checkpoint:
-#   sbatch -J b01_r1 train_vae_drums.sh config_raw_drums_44k_b01_r1.json \
+#   sbatch -J b01_r1 train_vae_drums.sh configs/config_raw_drums_44k_b01_r1.json \
 #       'Drums_44k_b01/*/checkpoint-epoch450.pth'
 # It is only used while the new run has no checkpoints of its own.
 

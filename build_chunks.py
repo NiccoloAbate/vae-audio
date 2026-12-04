@@ -5,7 +5,7 @@ into a single .npy array (+ _meta.pkl), for use with NumpyChunkDataLoader.
 This mirrors the fast-loader workflow used by the proven cello run, but lets you
 re-extract at a new sample rate / chunk size (e.g. for the 48 kHz PQMF config).
 
-Example (48 kHz cello, 32768-sample chunks for config_raw_cello_pqmf_48k.json):
+Example (48 kHz cello, 32768-sample chunks for configs/config_raw_cello_pqmf_48k.json):
 
     python build_chunks.py \
         --src /home/niccoloabate/Datasets/CCBachCello \

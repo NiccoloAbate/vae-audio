@@ -39,7 +39,7 @@ mkdir -p "$OUT_DIR" "$(dirname "$TMP_CONFIG")"
 # --- 3. Patch config with Sherlock paths ---
 "$VENV_PATH/bin/python" - <<PYEOF
 import json
-with open("config_raw_drums_oneshot.json") as f:
+with open("configs/config_raw_drums_oneshot.json") as f:
     cfg = json.load(f)
 cfg["data_loader"]["args"]["data_dir"] = ["$DATA_DIR"]
 cfg["data_loader"]["args"]["num_workers"] = 8

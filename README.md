@@ -31,7 +31,7 @@ cymbals and hats. The decoder runs at 0.03x real time on a laptop CPU.
 | Path | |
 |---|---|
 | `model/` | `RawAudioVAE` (convolutional encoder and decoder with an amplitude-envelope output), discriminators (multi-scale waveform, complex STFT, hybrid), losses |
-| `train.py`, `config_raw_drums_*.json` | Training. The final model is `config_raw_drums_v3_stftd_B1.json`, fine-tuned from `config_raw_drums_v3_B1.json` before its adversarial stage. |
+| `train.py`, `configs/` | Training. The final model is `configs/config_raw_drums_v3_stftd_B1.json`, fine-tuned from `configs/config_raw_drums_v3_B1.json` before its adversarial stage. |
 | `eval_pipeline.py`, `generate_set.py` | Evaluation (FAD on CLAP embeddings, multi-resolution STFT, attack accuracy) and generated sets |
 | `control_sweeps.py` | Fitting and testing latent control directions |
 | `drum_engine.py`, `app_drums.py` | Latent operations (interpolation, controls, decay, variation) and a Gradio prototype |
@@ -42,7 +42,7 @@ cymbals and hats. The decoder runs at 0.03x real time on a laptop CPU.
 
 ```bash
 pip install -r requirements.txt
-python train.py -c config_raw_drums_v3_B1.json        # set data_loader.args.data_dir first
+python train.py -c configs/config_raw_drums_v3_B1.json        # set data_loader.args.data_dir first
 python build_latent_bank.py -h                          # then a bank and a kit for the plugin
 python export_kit.py -r <checkpoint.pth> -b bank/<bank>.pt --directions sweeps/<run>/directions.pt -o kits/<name>
 ```
