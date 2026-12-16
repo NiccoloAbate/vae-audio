@@ -351,7 +351,9 @@ class RawAudioVaeAdversarialTrainer(BaseTrainer):
                 self.logger.warning('Checkpoint has no discriminator state; the discriminator '
                                     'restarts from random weights.')
         ft = self._finetune_ckpt
-        if ft is not None:
+        if ft is not None and self.config['trainer'].get('finetune_modules'):
+            self.logger.info('finetune_modules set: the discriminator starts from random weights.')
+        elif ft is not None:
             # weights only: the discriminator's optimizer starts fresh, like the VAE's
             parts = getattr(self.disc, 'parts', {})
             if 'disc' in ft and isinstance(self.disc, HybridDiscriminator) \
@@ -388,7 +390,7 @@ class RawAudioVaeAdversarialTrainer(BaseTrainer):
         self.model.train()
         self.disc.train()
         use_adv = epoch >= self.adv_start_epoch
-        if use_adv:
+        if use_adv or self.freeze_encoder == 'always':      # "always": frozen from epoch 1
             self._maybe_freeze_encoder()
 
         total_loss = total_recon = total_kl = 0

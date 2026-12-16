@@ -62,6 +62,20 @@ class BaseTrainer:
         """
         self.logger.info("Fine-tuning from weights in: {} ...".format(path))
         checkpoint = torch.load(str(path), map_location='cpu', weights_only=False)
+        modules = self.config['trainer'].get('finetune_modules')
+        if modules:
+            # only these submodules (state_dict key prefixes, e.g. ["encoder", "mu_proj",
+            # "logvar_proj"]); the rest of the model keeps its fresh initialisation
+            sd = {k: v for k, v in checkpoint['state_dict'].items()
+                  if k.split('.')[0] in modules}
+            missing, unexpected = self.model.load_state_dict(sd, strict=False)
+            assert not unexpected, unexpected
+            loaded = sorted({k.split('.')[0] for k in sd})
+            assert loaded == sorted(modules), f'checkpoint has {loaded}, asked for {modules}'
+            self.logger.info(f"Loaded only {loaded} ({len(sd)} tensors); "
+                             f"{len(missing)} tensors start fresh.")
+            self._finetune_ckpt = checkpoint
+            return
         if checkpoint['config']['arch'] != self.config['arch']:
             self.logger.warning("Warning: architecture in config differs from the fine-tune "
                                 "checkpoint's; loading its weights will likely fail.")

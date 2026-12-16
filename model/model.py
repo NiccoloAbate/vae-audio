@@ -111,6 +111,40 @@ def mod_sigmoid(x):
     return 2 * torch.sigmoid(x) ** 2.3 + 1e-7
 
 
+class ISTFTOutput(nn.Module):
+    """Vocos-style output: features at one frame per `hop` samples -> a complex STFT
+    (magnitude exp(m), clipped at 1e2, and phase p as cos p + i sin p) -> inverse STFT
+    (Hann, n_fft) -> optional tanh, times a time-domain amplitude envelope as in
+    AmplitudeOutput. The envelope has one value per `env_hop` samples (hop / env_hop
+    values read from each frame), linearly interpolated to the sample rate, so silence
+    before an attack is a saturated envelope value rather than exact cancellation of
+    overlapping STFT frames."""
+    def __init__(self, in_ch, n_fft=1024, hop=256, env_hop=16, kernel=3, tanh=True):
+        super().__init__()
+        assert hop % env_hop == 0, f'hop {hop} must be a multiple of env_hop {env_hop}'
+        self.n_fft, self.hop, self.env_hop, self.tanh = n_fft, hop, env_hop, tanh
+        self.n_bins = n_fft // 2 + 1
+        self.spec = nn.Conv1d(in_ch, 2 * self.n_bins, kernel, padding=kernel // 2)
+        self.amp = nn.Conv1d(in_ch, hop // env_hop, kernel, padding=kernel // 2)
+        self.register_buffer('window', torch.hann_window(n_fft), persistent=False)
+
+    def forward(self, h):
+        B, F_ = h.shape[0], h.shape[-1]
+        T = F_ * self.hop
+        m, p = self.spec(h).chunk(2, dim=1)                     # (B, n_bins, F) each
+        mag = torch.exp(m).clamp(max=1e2)
+        S = torch.complex(mag * torch.cos(p), mag * torch.sin(p))
+        S = torch.cat([S, S[..., -1:]], -1)                     # istft(center=True) wants F + 1 frames for F * hop samples
+        w = torch.istft(S, self.n_fft, self.hop, window=self.window, center=True, length=T).unsqueeze(1)
+        if self.tanh:
+            w = torch.tanh(w)
+        a = self.amp(h)                                         # (B, hop/env_hop, F)
+        a = a.transpose(1, 2).reshape(B, 1, -1)                 # (B, 1, T/env_hop), frame-major
+        env = F.interpolate(mod_sigmoid(a), scale_factor=float(self.env_hop), mode='linear',
+                            align_corners=False)
+        return w * env
+
+
 class NoiseOutput(nn.Module):
     """RAVE's noise synthesizer: strided convs predict, per frame of `hop` samples,
     the magnitude response (hop + 1 bins, 0..Nyquist) of a filter applied to white
@@ -242,7 +276,8 @@ class RawAudioVAE(nn.Module):
     """
     def __init__(self, latent_dim=64, channels=(32, 64, 128, 256, 512),
                  strides=(4, 4, 4, 4), n_bands=None, amp_out=False, noise_hop=0,
-                 noise_offset=-5.0, noise_mix='after', gate_offset=-3.0, noise_only_p=0.0):
+                 noise_offset=-5.0, noise_mix='after', gate_offset=-3.0, noise_only_p=0.0,
+                 istft=None):
         super().__init__()
         channels = list(channels)
         strides  = list(strides)
@@ -277,6 +312,34 @@ class RawAudioVAE(nn.Module):
         # Decoder
         dec_ch = list(reversed(channels))
         dec    = [nn.Conv1d(latent_dim, dec_ch[0], 1)]
+        if istft is not None:
+            # STFT-domain decoder: upsample from the latent rate only to one frame per
+            # istft['hop'] samples (x2/x4 DecoderBlocks at width dec_ch[0]), add
+            # istft['depth'] - 1 more ResidualStacks at that rate, then ISTFTOutput.
+            # The encoder is unchanged, so an STFT decoder can be trained on a waveform
+            # model's frozen encoder (trainer finetune_modules + freeze_encoder "always").
+            istft = dict(istft)
+            assert n_bands is None and not noise_hop, 'istft: no PQMF, no noise branch'
+            hop, total = istft.get('hop', 256), int(np.prod(strides))
+            assert total % hop == 0, f'hop {hop} must divide the compression ratio {total}'
+            up, r = [], total // hop
+            while r % 4 == 0 and r > 1:
+                up.append(4); r //= 4
+            while r % 2 == 0 and r > 1:
+                up.append(2); r //= 2
+            assert r == 1, f'compression ratio / hop must be a power of 2, got {total // hop}'
+            width = istft.get('channels', dec_ch[0])
+            dec[0] = nn.Conv1d(latent_dim, width, 1)
+            for s in up:
+                dec.append(DecoderBlock(width, width, s))
+            for _ in range(istft.get('depth', 3) - 1):
+                dec += [ResidualStack(width)]
+            dec.append(nn.LeakyReLU(0.2))
+            dec.append(ISTFTOutput(width, n_fft=istft.get('n_fft', 4 * hop), hop=hop,
+                                   env_hop=istft.get('env_hop', 16),
+                                   kernel=istft.get('kernel', 3), tanh=istft.get('tanh', True)))
+            self.decoder = nn.Sequential(*dec)
+            return
         for i, s in enumerate(reversed(strides)):
             dec.append(DecoderBlock(dec_ch[i], dec_ch[i + 1], s))
         dec.append(nn.LeakyReLU(0.2))
