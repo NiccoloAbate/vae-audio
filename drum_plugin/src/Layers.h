@@ -47,7 +47,7 @@ struct PadRecipe
     int velTarget = VelGainOnly;
     float velDepth = 0.f;
     int decodeSeed = 0;
-    bool gate = false;
+    bool cleanTail = true;              // decay gate on the rendered layers (buildLayerSet)
     // Stereo width: > 0 also renders a partner per hit (a fresh decode seed plus
     // its own random offset of size stereoVar); the set then carries side buffers.
     float stereo = 0.f, stereoVar = 0.3f;
@@ -79,14 +79,16 @@ RenderJob makeJob (const PadRecipe& r, const KitModel& kit, int& numLayers, int&
 // variation offset replaced by one of size stereoVar from seeds 32 above the pad's.
 RenderJob makePartnerJob (const RenderJob& job, const PadRecipe& r, const KitModel& kit, int numRR);
 
-// Normalise the set to a 0.9 peak (keeping levels between layers), trim trailing
-// silence (-60 dB + 50 ms, 10 ms fade), resample from the kit rate to hostRate.
+// Normalise the set to a 0.9 peak (keeping levels between layers), optionally clean the
+// tail (cleanTail: once a hit has decayed 40 dB, it may not rise more than 6 dB above the
+// quietest level since), trim trailing silence (-60 dB + 50 ms, 10 ms fade), resample
+// from the kit rate to hostRate.
 // partners (optional, one per row): side = highpass 150 Hz (partner - row) / 2 with its
 // correlation to the (high-passed) row removed frame by frame, scaled, trimmed and
 // resampled with its row.
 LayerSetPtr buildLayerSet (std::vector<std::vector<float>> rows, int numLayers, int numRR,
                            double kitRate, double hostRate,
-                           std::vector<std::vector<float>> partners = {});
+                           std::vector<std::vector<float>> partners = {}, bool cleanTail = true);
 
 LayerSetPtr renderPad (const PadRecipe& r, KitModel& kit, double hostRate);
 } // namespace ldm

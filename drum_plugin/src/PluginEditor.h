@@ -87,14 +87,14 @@ private:
     std::array<juce::Slider, ldm::kMaxControls> controls;
     juce::ToggleButton selfChoke { "Self-choke" };
     juce::Slider master, decodeSeed;
-    juce::ToggleButton gate { "Noise gate (-50 dB)" };
+    juce::ToggleButton cleanTail { "Clean tail (decay gate)" };
 
     std::vector<std::unique_ptr<juce::Label>> labels;
     std::vector<std::unique_ptr<SA>> sliderAtt;
     std::vector<std::unique_ptr<CA>> comboAtt;
     std::vector<std::unique_ptr<BA>> buttonAtt;
     std::vector<std::unique_ptr<SA>> globalSliderAtt;
-    std::unique_ptr<BA> gateAtt;
+    std::unique_ptr<BA> cleanTailAtt;
     std::array<juce::Label*, ldm::kMaxControls> controlLabels {};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumMachineEditor)

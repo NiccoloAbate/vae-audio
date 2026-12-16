@@ -18,7 +18,7 @@ RenderJob makeJob (const PadRecipe& r, const KitModel& kit, int& numLayers, int&
     job.mode = juce::jlimit (0, juce::jmax (0, kit.modeNames().size() - 1), r.mode);
     job.width = r.width;
     job.decodeSeed = r.decodeSeed;
-    job.gateDb = r.gate ? -50.f : -300.f;
+    job.gateDb = -300.f;                                    // the kit's noise gate: off (see cleanTail)
 
     for (int l = 0; l < numLayers; ++l)
     {
@@ -121,8 +121,79 @@ static void orthogonalise (std::vector<float>& side, const std::vector<float>& m
     side.swap (out);
 }
 
+// Clean tail (decay gate): per-sample gain for a hit (a) and its side (b, optional).
+// Once the hit has decayed 40 dB below its loudest 10 ms block, its level may not rise
+// more than 6 dB above the quietest level reached since. Louder blocks (a click at the
+// end of the source file, a decoder blip in the silent tail, either moved earlier by
+// Decay) are pulled down to that ceiling. Clap bursts, flams and rattles happen before
+// the hit has decayed 40 dB, so they are untouched. Empty result: no change.
+static std::vector<float> decayGateGain (const std::vector<float>& a, const std::vector<float>* b, double rate)
+{
+    const int n = juce::jmax (16, (int) (0.01 * rate)), N = (int) a.size(), B = (N + n - 1) / n;
+    if (B < 4)
+        return {};
+    std::vector<float> e ((size_t) B, 0.f);                  // block RMS of hit + side
+    for (int k = 0; k < B; ++k)
+    {
+        double s = 0.0;
+        const int i0 = k * n, i1 = juce::jmin (N, i0 + n);
+        for (int i = i0; i < i1; ++i)
+        {
+            s += (double) a[(size_t) i] * a[(size_t) i];
+            if (b != nullptr && i < (int) b->size())
+                s += (double) (*b)[(size_t) i] * (*b)[(size_t) i];
+        }
+        e[(size_t) k] = (float) std::sqrt (s / juce::jmax (1, i1 - i0));
+    }
+    std::vector<float> env ((size_t) B);                     // 3-block mean: steadier minimum
+    for (int k = 0; k < B; ++k)
+        env[(size_t) k] = (e[(size_t) juce::jmax (0, k - 1)] + e[(size_t) k] + e[(size_t) juce::jmin (B - 1, k + 1)]) / 3.f;
+
+    const int p = (int) (std::max_element (env.begin(), env.end()) - env.begin());
+    const float start = env[(size_t) p] * 0.01f;             // -40 dB
+    const float tolerance = 2.f;                             // +6 dB
+    std::vector<float> g ((size_t) B, 1.f);
+    bool armed = false, changed = false;
+    float lo = 0.f;
+    for (int k = p + 1; k < B; ++k)
+    {
+        const float v = env[(size_t) k];
+        if (! armed)
+        {
+            armed = v < start;
+            lo = v;
+            continue;
+        }
+        // the smoothed level tracks the floor; the gain uses the block's own level, which
+        // a short click dominates (the 3-block mean would spread it and under-correct)
+        const float ceiling = lo * tolerance, x = juce::jmax (v, e[(size_t) k]);
+        if (x > ceiling)
+        {
+            g[(size_t) k] = ceiling / x;
+            changed = true;
+        }
+        lo = juce::jmin (lo, v);
+    }
+    if (! changed)
+        return {};
+
+    std::vector<float> gm ((size_t) B);                      // min over neighbours: a block's
+    for (int k = 0; k < B; ++k)                              // blip is fully inside the ramp
+        gm[(size_t) k] = juce::jmin (g[(size_t) juce::jmax (0, k - 1)], g[(size_t) k], g[(size_t) juce::jmin (B - 1, k + 1)]);
+    std::vector<float> gain ((size_t) N);                    // linear between block centres
+    for (int i = 0; i < N; ++i)
+    {
+        const float t = ((float) i + 0.5f) / (float) n - 0.5f;
+        const int k0 = juce::jlimit (0, B - 1, (int) std::floor (t)), k1 = juce::jmin (B - 1, k0 + 1);
+        const float f = juce::jlimit (0.f, 1.f, t - (float) k0);
+        gain[(size_t) i] = gm[(size_t) k0] + f * (gm[(size_t) k1] - gm[(size_t) k0]);
+    }
+    return gain;
+}
+
 LayerSetPtr buildLayerSet (std::vector<std::vector<float>> rows, int numLayers, int numRR,
-                           double kitRate, double hostRate, std::vector<std::vector<float>> partners)
+                           double kitRate, double hostRate, std::vector<std::vector<float>> partners,
+                           bool cleanTail)
 {
     const bool stereo = partners.size() == rows.size() && ! rows.empty();
     auto set = std::make_shared<LayerSet>();
@@ -173,6 +244,16 @@ LayerSetPtr buildLayerSet (std::vector<std::vector<float>> rows, int numLayers, 
             highpassZeroPhase (midHp, 150.0, kitRate);           // keeps the side high-passed
             orthogonalise (side, midHp);
         }
+        if (cleanTail)
+        {
+            const auto gain = decayGateGain (r, stereo ? &side : nullptr, kitRate);
+            for (size_t j = 0; j < gain.size(); ++j)
+            {
+                r[j] *= gain[j];
+                if (stereo)
+                    side[j] *= gain[j];
+            }
+        }
         for (auto& x : r)
             x *= norm;
         int last = 0;
@@ -203,6 +284,7 @@ LayerSetPtr renderPad (const PadRecipe& r, KitModel& kit, double hostRate)
     std::vector<std::vector<float>> partners;
     if (r.stereo > 0.f)
         partners = kit.render (makePartnerJob (job, r, kit, R));
-    return buildLayerSet (std::move (rows), L, R, (double) kit.sampleRate(), hostRate, std::move (partners));
+    return buildLayerSet (std::move (rows), L, R, (double) kit.sampleRate(), hostRate, std::move (partners),
+                          r.cleanTail);
 }
 } // namespace ldm

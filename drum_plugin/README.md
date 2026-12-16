@@ -70,7 +70,10 @@ files. The file path is kept too: loading a kit built on a different model re-en
 them. Kits exported before the encoder existed can't encode (re-export them).
 
 Global: master level, the decode seed (the σ·ε draw of the sampled decode), and
-an optional −50 dB noise gate (not needed with sampled decoding).
+Clean tail (on by default): once a rendered hit has decayed 40 dB below its loudest
+10 ms, its level may not rise more than 6 dB above the quietest level reached since.
+This removes clicks at the end of source files and decoder blips in the silent tail,
+including ones Decay moves earlier, and lets the −60 dB trim end the sample there.
 
 ### Velocity
 

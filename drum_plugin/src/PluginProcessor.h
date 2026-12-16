@@ -96,7 +96,7 @@ private:
 
     std::atomic<float>* masterGain = nullptr;
     std::atomic<float>* decodeSeed = nullptr;
-    std::atomic<float>* gate = nullptr;
+    std::atomic<float>* cleanTail = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumMachineProcessor)
 };

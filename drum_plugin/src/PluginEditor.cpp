@@ -210,7 +210,7 @@ DrumMachineEditor::DrumMachineEditor (DrumMachineProcessor& p)
     for (auto* c : { &slotA, &slotB, &mode, &velTarget, &choke, &varOrder })
         addAndMakeVisible (*c);
     addAndMakeVisible (selfChoke);
-    addAndMakeVisible (gate);
+    addAndMakeVisible (cleanTail);
 
     labelFor (slotA, "Slot A");
     labelFor (slotB, "Slot B");
@@ -242,7 +242,7 @@ DrumMachineEditor::DrumMachineEditor (DrumMachineProcessor& p)
 
     globalSliderAtt.push_back (std::make_unique<SA> (proc.apvts, "master", master));
     globalSliderAtt.push_back (std::make_unique<SA> (proc.apvts, "decode_seed", decodeSeed));
-    gateAtt = std::make_unique<BA> (proc.apvts, "gate", gate);
+    cleanTailAtt = std::make_unique<BA> (proc.apvts, "clean_tail", cleanTail);
 
     auto onSlot = [this] (juce::ComboBox& cb, bool b)
     {
@@ -549,7 +549,7 @@ void DrumMachineEditor::resized()
     const int gy = wave.getBottom() + 18, lw = 92;
     master.setBounds (x0 + lw, gy, 4 * pw + 3 * gap - lw, 24);
     decodeSeed.setBounds (x0 + lw, gy + 30, 4 * pw + 3 * gap - lw, 24);
-    gate.setBounds (x0 + lw, gy + 60, 220, 24);
+    cleanTail.setBounds (x0 + lw, gy + 60, 240, 24);
 
     // right panel: two columns of label + control rows
     padTitle.setBounds (516, 70, 400, 26);

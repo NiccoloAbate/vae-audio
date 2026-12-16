@@ -51,7 +51,7 @@ DrumMachineProcessor::DrumMachineProcessor()
     for (int p = 0; p < kNumPads; ++p)
         apvts.addParameterListener (pid (p, "stereo"), this);   // re-render only when sides are missing
     apvts.addParameterListener ("decode_seed", this);
-    apvts.addParameterListener ("gate", this);
+    apvts.addParameterListener ("clean_tail", this);
     for (int p = 0; p < kNumPads; ++p)
         play[(size_t) p] = { apvts.getRawParameterValue (pid (p, "note")), apvts.getRawParameterValue (pid (p, "gain")),
                              apvts.getRawParameterValue (pid (p, "pan")), apvts.getRawParameterValue (pid (p, "vel_gain")),
@@ -63,7 +63,7 @@ DrumMachineProcessor::DrumMachineProcessor()
     audible.fill (true);
     masterGain = apvts.getRawParameterValue ("master");
     decodeSeed = apvts.getRawParameterValue ("decode_seed");
-    gate = apvts.getRawParameterValue ("gate");
+    cleanTail = apvts.getRawParameterValue ("clean_tail");
 
     worker.getRecipe = [this] (int pad) { return readRecipe (pad); };
     worker.onHitEncoded = [this] (std::shared_ptr<UserHit> hit, RenderWorker::EncodeRequest r) { hitEncoded (hit, r); };
@@ -92,7 +92,7 @@ DrumMachineProcessor::~DrumMachineProcessor()
         apvts.removeParameterListener (pid (p, "stereo"), this);
     }
     apvts.removeParameterListener ("decode_seed", this);
-    apvts.removeParameterListener ("gate", this);
+    apvts.removeParameterListener ("clean_tail", this);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout DrumMachineProcessor::createLayout()
@@ -154,7 +154,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DrumMachineProcessor::create
     layout.add (std::make_unique<AudioParameterFloat> (ParameterID { "master", 1 }, "Master (dB)",
                                                        NormalisableRange<float> (-48.f, 12.f), 0.f, twoDp));
     layout.add (std::make_unique<AudioParameterInt> (ParameterID { "decode_seed", 1 }, "Decode seed", 0, 63, 0));
-    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "gate", 1 }, "Noise gate", false));
+    layout.add (std::make_unique<AudioParameterBool> (ParameterID { "clean_tail", 1 }, "Clean tail", true));
     return layout;
 }
 
@@ -185,7 +185,7 @@ PadRecipe DrumMachineProcessor::readRecipe (int pad) const
     r.velTarget = (int) raw (pad, "vel_target");
     r.velDepth = raw (pad, "vel_depth");
     r.decodeSeed = (int) decodeSeed->load();
-    r.gate = gate->load() > 0.5f;
+    r.cleanTail = cleanTail->load() > 0.5f;
     r.stereo = raw (pad, "stereo");
     r.stereoVar = raw (pad, "stereo_var");
     return r;
@@ -220,7 +220,7 @@ void DrumMachineProcessor::parameterChanged (const juce::String& id, float value
     }
     if (id.endsWith ("_stereo_var") && raw (id.substring (1).getIntValue(), "stereo") <= 0.f)
         return;                                     // no partners rendered: nothing changes
-    if (id == "decode_seed" || id == "gate")
+    if (id == "decode_seed" || id == "clean_tail")
     {
         worker.markAllDirty();
         return;

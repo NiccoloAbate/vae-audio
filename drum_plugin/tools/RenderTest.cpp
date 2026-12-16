@@ -56,6 +56,8 @@ int main (int argc, char* argv[])
     r.velTarget = argc > 4 ? juce::String (argv[4]).getIntValue() : ldm::velTargetForControl (0);
     r.velDepth = 0.5f;
     r.morph = r.velTarget == ldm::VelMorph ? 1.f : 0.f;
+    r.cleanTail = juce::SystemStats::getEnvironmentVariable ("LDM_CLEAN_TAIL", "1") != "0";
+    std::cout << "clean tail: " << (r.cleanTail ? "on" : "off") << "\n";
 
     for (int pass = 0; pass < 2; ++pass)           // the first call includes warm-up
     {
